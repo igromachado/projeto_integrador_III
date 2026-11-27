@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from database.connection import engine
 
 
-API_URL = "http://10.120.86.92:8080/maquinas"
+API_URL = "http://10.82.175.92:8080/maquinas"
 INTERVALO_COLETA = 5
 
 
@@ -125,13 +125,13 @@ def coletar_dados():
                 "coletado_em": coletado_em,
                 "dados_json": json.dumps(
                     leitura,
-                    ensure_ascii=False,
-                ),
+                    ensure_ascii=False
+                )
             }
 
             resultado = conexao.execute(
                 query,
-                parametros,
+                parametros
             )
 
             if resultado.rowcount == 1:

@@ -17,24 +17,20 @@ from rules.regras_industriais import (
     FAIXAS_NORMAIS,
 )
 
-# ---------------------------------------------------------------------------
-# Configuração
-# ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="Monitoramento Industrial",
+    page_title="Painel da Fábrica",
     layout="wide",
-    initial_sidebar_state="expanded",
 )
 
-PALETA = ["#3FA7C9", "#F5A524", "#3DB87A", "#9A8CE8", "#E5688A", "#8796A3"]
+PALETA = ["#013f6f", "#3272b4", "#4d86c1", "#6656a3", "#217d92", "#536479"]
 
 TONS = {
-    "Sem comunicação": ("#B4C0CA", "rgba(135,150,163,.18)"),
-    "Manutenção": ("#FFB067", "rgba(255,150,50,.16)"),
-    "Crítico": ("#FF7B80", "rgba(229,72,77,.18)"),
-    "Parada": ("#F5C451", "rgba(245,165,36,.16)"),
-    "Atenção": ("#F5C451", "rgba(245,165,36,.16)"),
-    "Diagnóstico combinado": ("#FF9AA0", "rgba(229,72,77,.26)"),
+    "Sem comunicação": ("#405b72", "#e7eff7"),
+    "Manutenção": ("#8a401d", "#f9e7d9"),
+    "Crítico": ("#962f35", "#f8e2df"),
+    "Parada": ("#755114", "#f6ecd4"),
+    "Atenção": ("#755114", "#f6ecd4"),
+    "Diagnóstico combinado": ("#803956", "#f4e4ec"),
 }
 
 ORDEM_GRAVIDADE = {
@@ -66,18 +62,8 @@ def carregar_css() -> None:
 carregar_css()
 
 
-# ---------------------------------------------------------------------------
-# Tratamento e carga dos dados
-# ---------------------------------------------------------------------------
 def calcular_producao_por_intervalo(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    A API fornece produção acumulada. Esta função preserva o contador original
-    e transforma 'producao' na quantidade produzida desde a leitura anterior.
-
-    Quando o contador reinicia (diferença negativa), considera o valor atual
-    como produção desde o reinício. A primeira leitura fica nula porque não
-    existe leitura anterior para calcular a diferença.
-    """
+    """Preserva o contador original e calcula a produção entre leituras."""
     df = df.copy()
     df["producao_acumulada"] = pd.to_numeric(
         df["producao"], errors="coerce"
@@ -92,8 +78,7 @@ def calcular_producao_por_intervalo(df: pd.DataFrame) -> pd.DataFrame:
         acumulada = grupo["producao_acumulada"]
         diferenca = acumulada.diff()
 
-        # Se o contador reiniciar, a diferença negativa não representa
-        # produção negativa: o valor atual passa a ser a produção do intervalo.
+        # Se o contador reiniciou, usa o valor atual como produção do intervalo.
         reinicio = diferenca < 0
         diferenca.loc[reinicio] = acumulada.loc[reinicio]
 
@@ -105,7 +90,7 @@ def calcular_producao_por_intervalo(df: pd.DataFrame) -> pd.DataFrame:
 @st.cache_data(ttl=5, show_spinner=False)
 def carregar_dados(ultima_atualizacao: int) -> pd.DataFrame:
     """Carrega, remove duplicidades e trata os dados históricos do MySQL."""
-    del ultima_atualizacao
+    del ultima_atualizacao  # A versão do cache muda ao atualizar manualmente.
 
     with engine.connect() as conexao:
         if not inspect(engine).has_table("leituras"):
@@ -141,26 +126,27 @@ def carregar_dados(ultima_atualizacao: int) -> pd.DataFrame:
         keep="last",
     ).copy()
 
-    def extrair_json(valor: object, chave: str) -> object:
+    def ler_dados_json(valor: object) -> dict:
+        if not isinstance(valor, str):
+            return {}
         try:
-            objeto = json.loads(valor) if isinstance(valor, str) else {}
-            return objeto.get(chave)
-        except (json.JSONDecodeError, TypeError):
-            return None
+            dados = json.loads(valor)
+        except json.JSONDecodeError:
+            return {}
+        return dados if isinstance(dados, dict) else {}
 
-    campos_extras = (
-        "tipo", "ciclos", "defeitos", "desgaste", "rotacao", "rpm",
+    campos_numericos_extras = (
+        "ciclos", "defeitos", "desgaste", "rotacao", "rpm",
         "carga", "carga_percentual", "velocidade", "velocidade_linha",
         "corrente", "corrente_eletrica", "falhas", "falhas_acumuladas",
         "consumo", "consumo_energetico", "potencia", "energia",
         "rejeitados", "paradas", "horas_operacao",
     )
 
-    for campo in campos_extras:
+    dados_extras = df["dados_json"].map(ler_dados_json)
+    for campo in ("tipo", *campos_numericos_extras):
         if campo not in df.columns:
-            df[campo] = df["dados_json"].apply(
-                lambda valor, nome=campo: extrair_json(valor, nome)
-            )
+            df[campo] = dados_extras.map(lambda dados, nome=campo: dados.get(nome))
 
     df["data_hora"] = pd.to_datetime(
         df["timestamp_api"], errors="coerce", utc=True
@@ -169,23 +155,15 @@ def carregar_dados(ultima_atualizacao: int) -> pd.DataFrame:
         df["coletado_em"], errors="coerce", utc=True
     )
 
-    colunas_numericas = [
-        "temperatura", "vibracao", "pressao", "producao",
-        "ciclos", "defeitos", "desgaste", "rotacao", "rpm", "carga",
-        "carga_percentual", "velocidade", "velocidade_linha", "corrente",
-        "corrente_eletrica", "falhas", "falhas_acumuladas", "consumo",
-        "consumo_energetico", "potencia", "energia", "rejeitados",
-        "paradas", "horas_operacao",
-    ]
-
+    colunas_numericas = (
+        "temperatura", "vibracao", "pressao", "producao", *campos_numericos_extras
+    )
     for coluna in colunas_numericas:
-        if coluna in df.columns:
-            df[coluna] = pd.to_numeric(df[coluna], errors="coerce")
+        df[coluna] = pd.to_numeric(df[coluna], errors="coerce")
 
     df["maquina"] = df["maquina"].fillna("Máquina não identificada")
     df["status"] = df["status"].fillna("SEM STATUS").astype(str).str.upper()
 
-    # Calcula a produção incremental depois de ordenar/deduplicar as leituras.
     df = df.sort_values(["maquina", "data_hora", "id"]).reset_index(drop=True)
     df = calcular_producao_por_intervalo(df)
 
@@ -231,12 +209,9 @@ def calcular_alertas(df: pd.DataFrame) -> list[dict]:
     return alertas
 
 
-# ---------------------------------------------------------------------------
-# Componentes visuais
-# ---------------------------------------------------------------------------
 def formatar_numero(valor, casas: int = 2) -> str:
     if valor is None or pd.isna(valor):
-        return "-"
+        return "—"
     try:
         valor = float(str(valor).replace(",", "."))
     except (ValueError, TypeError):
@@ -251,7 +226,7 @@ def tempo_desde(momento) -> str:
         (pd.Timestamp.now(tz="UTC") - momento).total_seconds() // 60
     )
     if minutos < 1:
-        return "agora há pouco"
+        return "há menos de 1 min"
     if minutos < 60:
         return f"há {minutos} min"
     if minutos < 1440:
@@ -270,23 +245,23 @@ def cabecalho(
     st.markdown(
         f'<div class="{classe}"><div><h1>{escape(titulo)}</h1>'
         f'<p>{escape(subtitulo)}</p></div>'
-        f'<span class="chip chip-{tom_chip}"><i></i>{escape(chip)}</span></div>',
+        f'<span class="chip chip-{tom_chip}"><i aria-hidden="true"></i>{escape(chip)}</span></div>',
         unsafe_allow_html=True,
     )
 
 
 def secao(titulo: str) -> None:
     st.markdown(
-        f'<div class="secao">{escape(titulo)}</div>',
+        f'<h2 class="secao">{escape(titulo)}</h2>',
         unsafe_allow_html=True,
     )
 
 
 def kpi(rotulo: str, valor: str, detalhe: str = "", tom: str = "neutro") -> str:
+    descricao = f'<div class="kpi-det">{escape(detalhe)}</div>' if detalhe else ""
     return (
         f'<div class="kpi kpi-{tom}"><div class="kpi-rot">{escape(rotulo)}</div>'
-        f'<div class="kpi-val">{escape(valor)}</div>'
-        f'<div class="kpi-det">{escape(detalhe)}</div></div>'
+        f'<div class="kpi-val">{escape(valor)}</div>{descricao}</div>'
     )
 
 
@@ -295,16 +270,16 @@ def estilizar(fig, altura: int = 340, linhas: bool = True):
         template="plotly_white",
         height=altura,
         colorway=PALETA,
-        font=dict(family="IBM Plex Sans, sans-serif", color="#475569", size=12),
+        font=dict(family="system-ui, sans-serif", color="#49627a", size=12),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         margin=dict(l=10, r=10, t=52, b=10),
-        title=dict(font=dict(size=14, color="#1E293B"), x=0),
+        title=dict(font=dict(size=15, color="#013f6f"), x=0),
         legend=dict(orientation="h", y=-0.22, title_text=""),
         hovermode="x unified" if linhas else "closest",
     )
-    fig.update_xaxes(gridcolor="#E2E8F0", linecolor="#CBD5E1", title_text=None)
-    fig.update_yaxes(gridcolor="#E2E8F0", linecolor="#CBD5E1")
+    fig.update_xaxes(gridcolor="#e0ebf6", linecolor="#c3d6e9", title_text=None)
+    fig.update_yaxes(gridcolor="#e0ebf6", linecolor="#c3d6e9")
     return fig
 
 
@@ -385,6 +360,7 @@ def grafico_temporal(
             x="data_hora",
             y=coluna,
             color="maquina",
+            color_discrete_sequence=PALETA,
             title=titulo,
             labels=rotulos,
         )
@@ -415,6 +391,7 @@ def grafico_temporal(
             x="x",
             y=coluna,
             color="maquina",
+            color_discrete_sequence=PALETA,
             title=titulo,
             labels=rotulos,
             custom_data=["hora_real"],
@@ -443,8 +420,8 @@ def grafico_temporal(
                 x1=inicio_faixa + visual,
                 y0=0,
                 y1=1,
-                fillcolor="#2E3B47",
-                opacity=0.7,
+                fillcolor="#8aaacc",
+                opacity=0.26,
                 line_width=0,
                 layer="below",
             )
@@ -480,13 +457,13 @@ def grafico_temporal(
         return grafico_eixo_real()
 
 
-def pill(classificacao: str) -> str:
+def selo_classificacao(classificacao: str) -> str:
     cor, fundo = TONS.get(
         classificacao,
-        ("#B4C0CA", "rgba(135,150,163,.18)"),
+        ("#405b72", "#e7eff7"),
     )
     return (
-        f'<span class="pill" style="color:{cor};background:{fundo}">'
+        f'<span class="selo" style="color:{cor};background:{fundo}">'
         f'{escape(classificacao)}</span>'
     )
 
@@ -510,7 +487,7 @@ def cartao_maquina(
         linhas.append(
             '<div class="alerta-linha"><div class="alerta-cab">'
             f'<span class="alerta-ind">{escape(str(alerta["parametro"]).replace("_", " "))}</span>'
-            f'<span>{pill(alerta["classificacao"])}'
+            f'<span>{selo_classificacao(alerta["classificacao"])}'
             f'<span class="alerta-val">{valor}</span></span></div>'
             f'<div class="alerta-regra">Regra: {escape(str(alerta.get("limite") or "—"))}</div>'
             f'<div class="alerta-just">{escape(str(alerta.get("justificativa") or ""))}</div>'
@@ -527,7 +504,7 @@ def cartao_maquina(
     )
 
 
-def grade_maquinas(ultimas: pd.DataFrame, alertas: list[dict]) -> str:
+def quadro_maquinas(ultimas: pd.DataFrame, alertas: list[dict]) -> str:
     classes_por_maquina: dict[str, list[str]] = {}
 
     for alerta in alertas:
@@ -535,7 +512,7 @@ def grade_maquinas(ultimas: pd.DataFrame, alertas: list[dict]) -> str:
             alerta["classificacao"]
         )
 
-    tiles = []
+    linhas = []
     for _, linha in ultimas.sort_values("maquina").iterrows():
         classes = classes_por_maquina.get(linha["maquina"], [])
 
@@ -546,39 +523,37 @@ def grade_maquinas(ultimas: pd.DataFrame, alertas: list[dict]) -> str:
         else:
             estado, rotulo = "ok", "Normal"
 
-        tipo = linha.get("tipo")
-        subtitulo = (
-            f'{escape(str(tipo))}  ·  '
-            if isinstance(tipo, str) and tipo
-            else ""
-        ) + escape(str(linha["status"]))
+        maquina = escape(str(linha["maquina"]))
+        status = escape(str(linha["status"]))
+        leitura = escape(tempo_desde(linha["data_hora"]))
+        temperatura = formatar_numero(linha.get("temperatura"), 1)
+        vibracao = formatar_numero(linha.get("vibracao"), 1)
+        pressao = formatar_numero(linha.get("pressao"), 1)
 
-        def metrica(coluna: str, nome: str) -> str:
-            valor = formatar_numero(linha.get(coluna), 1)
-            return f"<div><b>{valor}</b><span>{nome}</span></div>"
-
-        tiles.append(
-            f'<div class="tile tile-{estado}"><div class="tile-topo">'
-            f'<span class="tile-nome">{escape(str(linha["maquina"]))}</span>'
-            f'<span class="tile-estado">{rotulo}</span></div>'
-            f'<div class="tile-sub">{subtitulo}</div>'
-            f'<div class="tile-met">'
-            f'{metrica("temperatura", "Temp. °C")}'
-            f'{metrica("vibracao", "Vibração")}'
-            f'{metrica("pressao", "Pressão")}'
-            '</div></div>'
+        linhas.append(
+            f'<tr><th scope="row"><span class="equipamento">{maquina}</span>'
+            f'<span class="ultima-leitura">{leitura}</span></th>'
+            f'<td><span class="estado estado-{estado}">{rotulo}</span>'
+            f'<span class="status-fonte">{status}</span></td>'
+            f'<td class="medida">{temperatura}</td>'
+            f'<td class="medida">{vibracao}</td>'
+            f'<td class="medida">{pressao}</td></tr>'
         )
 
-    return '<div class="grade">' + "".join(tiles) + "</div>"
+    return (
+        '<div class="quadro-maquinas" tabindex="0" role="region" aria-label="Estado da planta">'
+        '<table aria-label="Leituras recentes por máquina"><thead><tr>'
+        '<th scope="col">Máquina</th><th scope="col">Condição</th>'
+        '<th scope="col">Temp. (°C)</th><th scope="col">Vibr. (mm/s)</th>'
+        '<th scope="col">Pressão (bar)</th></tr></thead>'
+        f'<tbody>{"".join(linhas)}</tbody></table></div>'
+    )
 
 
 def ir_para_criticos() -> None:
     st.session_state.pagina = "criticos"
 
 
-# ---------------------------------------------------------------------------
-# Carga inicial e navegação
-# ---------------------------------------------------------------------------
 if "versao_cache" not in st.session_state:
     st.session_state.versao_cache = 0
 if "pagina" not in st.session_state:
@@ -605,8 +580,8 @@ qtd_criticos_total = sum(
 
 with st.sidebar:
     st.markdown(
-        '<div class="marca"><div class="marca-nome">Monitoramento Industrial</div>'
-        '<div class="marca-sub">Produção e condições operacionais</div></div>',
+        '<div class="marca"><span class="marca-sinal" aria-hidden="true"><i></i><i></i><i></i></span>'
+        '<span class="marca-nome">Painel da Fábrica</span></div>',
         unsafe_allow_html=True,
     )
 
@@ -616,7 +591,7 @@ with st.sidebar:
             f"Alertas críticos ({qtd_criticos_total})"
             if qtd_criticos_total else "Alertas críticos"
         ),
-        "simulacao": "Análise de médias",
+        "medias": "Análise de médias",
     }
 
     st.radio(
@@ -673,8 +648,7 @@ with st.sidebar:
             periodo = None
 
     st.caption(
-        "Dados consultados no MySQL da Clever Cloud. "
-        "O cache é renovado a cada 5 segundos."
+        "Fonte das leituras: MySQL na Clever Cloud."
     )
 
 alertas_atuais = [
@@ -683,9 +657,6 @@ alertas_atuais = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# Página: Alertas críticos
-# ---------------------------------------------------------------------------
 def pagina_criticos() -> None:
     criticos = [
         a for a in alertas_atuais
@@ -715,7 +686,7 @@ def pagina_criticos() -> None:
         cabecalho(
             "Alertas críticos",
             subtitulo,
-            f"{len(maquinas_afetadas)} máquina(s) em estado crítico",
+            f"Máquinas em estado crítico: {len(maquinas_afetadas)}",
             "crit",
             critico=True,
         )
@@ -860,9 +831,9 @@ def pagina_criticos() -> None:
                 f"{len(historico)} leituras de {maquina_sel}",
                 indicador.capitalize(),
                 altura=320,
-                cor="#E5484D",
+                cor="#a9444a",
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True, theme=None)
 
     tabela = pd.DataFrame(criticos).rename(columns={
         "maquina": "Máquina",
@@ -882,9 +853,6 @@ def pagina_criticos() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# Página: Painel geral
-# ---------------------------------------------------------------------------
 def pagina_geral() -> None:
     filtrado = df[
         df["maquina"].isin(maquinas_selecionadas)
@@ -910,10 +878,8 @@ def pagina_geral() -> None:
     ]
 
     if criticos:
-        chip = (
-            f"{len({a['maquina'] for a in criticos})} "
-            "máquina(s) em estado crítico"
-        )
+        maquinas_criticas = len({a["maquina"] for a in criticos})
+        chip = f"Máquinas em estado crítico: {maquinas_criticas}"
         tom = "crit"
     elif alertas_atuais:
         chip, tom = "Operação com atenção", "warn"
@@ -935,48 +901,34 @@ def pagina_geral() -> None:
         )
     })
 
-    # Soma a produção incremental dos intervalos no período filtrado.
     producao_total = filtrado["producao"].sum(min_count=1)
 
-    cols = st.columns(4)
-    cols[0].markdown(
-        kpi("Máquinas monitoradas", formatar_numero(filtrado["maquina"].nunique())),
-        unsafe_allow_html=True,
-    )
-    cols[1].markdown(
-        kpi("Leituras no período", formatar_numero(len(filtrado))),
-        unsafe_allow_html=True,
-    )
-    cols[2].markdown(
+    indicadores = [
+        kpi("Máquinas monitoradas", formatar_numero(filtrado["maquina"].nunique(), 0)),
+        kpi("Leituras no período", formatar_numero(len(filtrado), 0)),
         kpi(
-            "Máquinas em atenção",
-            formatar_numero(maquinas_atencao),
-            "com ao menos um alerta",
-            "warn" if maquinas_atencao else "ok",
+            "Máquinas com alerta",
+            formatar_numero(maquinas_atencao, 0),
+            tom="warn" if maquinas_atencao else "ok",
         ),
-        unsafe_allow_html=True,
-    )
-    cols[3].markdown(
-        kpi(
-            "Produção no período",
-            formatar_numero(producao_total),
-            "soma das diferenças entre leituras",
-        ),
+        kpi("Produção no período", formatar_numero(producao_total, 0)),
+    ]
+    st.markdown(
+        f'<div class="faixa-kpi">{"".join(indicadores)}</div>',
         unsafe_allow_html=True,
     )
 
     secao("Estado da planta")
     st.markdown(
-        grade_maquinas(ultimas, alertas_atuais),
+        quadro_maquinas(ultimas, alertas_atuais),
         unsafe_allow_html=True,
     )
 
-    topo_a, topo_b = st.columns([4, 1])
+    topo_a, topo_b = st.columns([4, 1], vertical_alignment="center")
     with topo_a:
         secao("Alertas e condições operacionais")
 
     if criticos:
-        topo_b.markdown("<div style='height:1.5rem'></div>", unsafe_allow_html=True)
         topo_b.button(
             "Ver alertas críticos",
             on_click=ir_para_criticos,
@@ -1007,10 +959,7 @@ def pagina_geral() -> None:
             use_container_width=True,
             hide_index=True,
         )
-        st.caption(
-            "Os alertas são recalculados a partir da leitura mais recente "
-            "de cada máquina. Leituras ausentes não são tratadas como zero."
-        )
+        st.caption("Alertas baseados na última leitura de cada máquina.")
     else:
         st.success(
             "Nenhuma regra de alerta foi acionada nas leituras mais recentes "
@@ -1038,7 +987,7 @@ def pagina_geral() -> None:
                 titulo,
                 rotulo,
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True, theme=None)
 
     col_esq, col_dir = st.columns(2)
     with col_esq:
@@ -1080,11 +1029,12 @@ def pagina_geral() -> None:
                 color_discrete_sequence=PALETA,
             )
             fig_status.update_traces(
-                marker=dict(line=dict(color="#151C23", width=2))
+                marker=dict(line=dict(color="#ffffff", width=2))
             )
             st.plotly_chart(
                 estilizar(fig_status, linhas=False),
                 use_container_width=True,
+                theme=None,
             )
 
     secao("Situação atual por máquina")
@@ -1142,6 +1092,7 @@ def pagina_geral() -> None:
             st.plotly_chart(
                 estilizar(fig, 300, linhas=False),
                 use_container_width=True,
+                theme=None,
             )
 
     with st.expander("Consultar histórico detalhado"):
@@ -1180,15 +1131,7 @@ def gerar_previsao_emergencial(
     dados: pd.DataFrame,
     duracao_horas: float,
 ) -> pd.DataFrame:
-    """
-    Estima a produção de todas as máquinas usando taxas históricas observadas
-    quando a máquina estava OPERANDO e seus indicadores estavam dentro das
-    faixas operacionais cadastradas em FAIXAS_NORMAIS.
-
-    P25 = cenário conservador; P90 = cenário de alto desempenho.
-    A estimativa não presume uma relação física entre sensores e produção:
-    utiliza a produção real por hora observada no histórico.
-    """
+    """Projeta a produção com os percentis das taxas em operação normal."""
     if dados.empty:
         return pd.DataFrame()
 
@@ -1278,8 +1221,7 @@ def gerar_previsao_emergencial(
 
             dentro_limites &= valido
 
-        # A taxa é calculada com a produção incremental e o tempo real entre
-        # as leituras, não assumindo que todas as coletas ocorreram a cada 5 s.
+        # As leituras podem chegar em intervalos diferentes de 5 segundos.
         intervalo_horas = (
             historico["data_hora"].diff().dt.total_seconds() / 3600
         )
@@ -1344,10 +1286,7 @@ def gerar_previsao_emergencial(
     return resultado
 
 
-# ---------------------------------------------------------------------------
-# Página: Análise de médias (antiga página de simulação)
-# ---------------------------------------------------------------------------
-def pagina_simulacao() -> None:
+def pagina_analise_medias() -> None:
     cabecalho(
         "Análise de médias",
         "Médias históricas das grandezas em relação às faixas normais de operação.",
@@ -1395,36 +1334,30 @@ def pagina_simulacao() -> None:
         st.info("Não existem leituras para os filtros selecionados.")
         return
 
-    # Simulação emergencial: projeção da produção para todas as máquinas.
     st.divider()
-    st.subheader("Previsão de produção em regime emergencial")
-    st.write(
-        "Projeta quanto cada máquina pode produzir durante um período definido, "
-        "usando seu desempenho histórico enquanto operava dentro dos limites "
-        "operacionais cadastrados. Todas as máquinas do histórico entram na análise."
-    )
+    st.subheader("Projeção de produção emergencial")
+    st.caption("Usa as taxas em operação normal de todas as máquinas no período.")
 
     duracao_horas = st.number_input(
-        "Por quantas horas a produção emergencial será mantida?",
+        "Duração da projeção (h)",
         min_value=0.25,
         max_value=168.0,
         value=2.0,
         step=0.25,
         key="duracao_previsao_emergencial",
-        help="A estimativa é calculada em peças por hora e projetada para esse período.",
     )
 
-    col_gerar, col_limpar = st.columns([1, 5])
+    col_gerar, col_limpar, _ = st.columns([2, 2, 3])
     with col_gerar:
         gerar_previsao = st.button(
-            "Simular produção emergencial",
+            "Gerar projeção",
             type="primary",
             use_container_width=True,
             key="btn_gerar_previsao_emergencial",
         )
     with col_limpar:
         limpar_previsao = st.button(
-            "Limpar previsão",
+            "Limpar projeção",
             use_container_width=True,
             key="btn_limpar_previsao_emergencial",
         )
@@ -1464,11 +1397,6 @@ def pagina_simulacao() -> None:
                 "Taxa alta (peças/h)"
             ].notna().sum()
             maquinas_sem_estimativa = len(previsao) - maquinas_com_estimativa
-
-            st.success(
-                f"Simulação gerada para {duracao_gerada:g} hora(s), "
-                f"considerando {len(previsao)} máquina(s)."
-            )
 
             c1, c2, c3 = st.columns(3)
             c1.markdown(
@@ -1545,19 +1473,8 @@ def pagina_simulacao() -> None:
                     )
 
             st.caption(
-                "P25 representa um cenário conservador (percentil 25) e P90 "
-                "um cenário de alto desempenho (percentil 90) das taxas reais "
-                "de produção por hora observadas com a máquina OPERANDO e "
-                "dentro das faixas cadastradas. A simulação inclui todas as "
-                "máquinas, mas máquinas sem intervalos históricos válidos "
-                "aparecem sem estimativa."
-            )
-            st.warning(
-                "Esta é uma projeção estatística baseada no histórico, não "
-                "uma garantia de capacidade nem uma simulação física de "
-                "aceleração. Para prever quanto a produção aumenta ao aproximar "
-                "cada sensor do limite, é necessário conhecer/modelar a relação "
-                "entre cada indicador e a velocidade de produção."
+                "P25 e P90 são os percentis 25 e 90 das taxas em operação normal. "
+                "A estimativa depende das condições observadas no histórico."
             )
 
     st.divider()
@@ -1695,19 +1612,15 @@ def pagina_simulacao() -> None:
         )
 
 
-# ---------------------------------------------------------------------------
-# Renderização
-# ---------------------------------------------------------------------------
 if st.session_state.pagina == "criticos":
     pagina_criticos()
-elif st.session_state.pagina == "simulacao":
-    pagina_simulacao()
+elif st.session_state.pagina == "medias":
+    pagina_analise_medias()
 else:
     pagina_geral()
 
 st.markdown(
-    f'<div class="rodape">Banco de dados: MySQL – Clever Cloud  ·  '
-    f'Última atualização da página: '
+    f'<div class="rodape">Página atualizada em '
     f'{pd.Timestamp.now().strftime("%d/%m/%Y %H:%M:%S")}</div>',
     unsafe_allow_html=True,
 )
