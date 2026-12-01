@@ -496,6 +496,56 @@
     font-size: .75rem;
 }
 
+.login-wrap {
+    max-width: 620px;
+    margin: 2.25rem auto 1.1rem;
+}
+
+.login-card {
+    padding: 1.15rem 1.25rem 1rem;
+    border: 1px solid var(--linha);
+    border-radius: 12px;
+    background: var(--papel);
+}
+
+.login-marca {
+    display: flex;
+    align-items: center;
+    gap: .85rem;
+}
+
+.login-marca h2 {
+    margin: .12rem 0 0;
+    color: var(--azul-escuro);
+    font-size: clamp(1.45rem, 3vw, 2rem);
+    letter-spacing: -.035em;
+}
+
+.login-kicker {
+    color: var(--secundario);
+    font-size: .68rem;
+    font-weight: 750;
+    letter-spacing: .09em;
+}
+
+.login-descricao {
+    margin: .9rem 0 0;
+    color: var(--secundario);
+}
+
+.login-footer {
+    margin: 1rem auto 0;
+    color: var(--secundario);
+    font-size: .75rem;
+    text-align: center;
+}
+
+.usuario-sidebar {
+    margin: -.25rem 0 .65rem;
+    color: var(--secundario);
+    font-size: .76rem;
+}
+
 @media (max-width: 1050px) {
     .faixa-kpi {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -517,5 +567,13 @@
 
     .kpi {
         padding: .9rem;
+    }
+
+    .login-wrap {
+        margin-top: .75rem;
+    }
+
+    .login-card {
+        padding: 1rem;
     }
 }

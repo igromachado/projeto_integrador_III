@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import json
 from html import escape
 from pathlib import Path
@@ -10,6 +11,7 @@ import streamlit as st
 from sqlalchemy import inspect, text
 
 from database.connection import engine
+from config.settings import APP_LOGIN_PASSWORD, APP_LOGIN_USER
 from rules.regras_industriais import (
     avaliar_maquinas,
     REGRAS,
@@ -559,6 +561,47 @@ if "versao_cache" not in st.session_state:
 if "pagina" not in st.session_state:
     st.session_state.pagina = "geral"
 
+# Autenticação do usuário
+if "usuario_autenticado" not in st.session_state:
+    st.session_state.usuario_autenticado = False
+
+if not st.session_state.usuario_autenticado:
+    st.markdown(
+        '<main class="login-wrap"><section class="login-card">'
+        '<div class="login-marca"><span class="marca-sinal" aria-hidden="true"><i></i><i></i><i></i></span>'
+        '<div><span class="login-kicker">MONITORAMENTO INDUSTRIAL</span>'
+        '<h2>Painel da Fábrica</h2></div></div>'
+        '<p class="login-descricao">Entre com suas credenciais para acessar o painel.</p>'
+        '</section></main>',
+        unsafe_allow_html=True,
+    )
+
+    _, coluna_login, _ = st.columns([1, 1.15, 1])
+    with coluna_login:
+        with st.form("form_autenticacao", clear_on_submit=False):
+            usuario = st.text_input("Usuário", placeholder="Digite seu usuário")
+            senha = st.text_input("Senha", type="password", placeholder="Digite sua senha")
+            entrar = st.form_submit_button("Entrar no painel", use_container_width=True, type="primary")
+
+            if entrar:
+                usuario_configurado = APP_LOGIN_USER is not None
+                senha_configurada = APP_LOGIN_PASSWORD is not None
+
+                if not usuario_configurado or not senha_configurada:
+                    st.error("Configure APP_LOGIN_USER e APP_LOGIN_PASSWORD no arquivo .env.")
+                elif (
+                    hmac.compare_digest(usuario, APP_LOGIN_USER)
+                    and hmac.compare_digest(senha, APP_LOGIN_PASSWORD)
+                ):
+                    st.session_state.usuario_autenticado = True
+                    st.session_state.usuario_nome = usuario
+                    st.rerun()
+                else:
+                    st.error("Usuário ou senha inválidos.")
+
+    st.markdown('<div class="login-footer">Acesso restrito ao ambiente da fábrica</div>', unsafe_allow_html=True)
+    st.stop()
+
 df = carregar_dados(st.session_state.versao_cache)
 
 if df.empty:
@@ -584,6 +627,17 @@ with st.sidebar:
         '<span class="marca-nome">Painel da Fábrica</span></div>',
         unsafe_allow_html=True,
     )
+
+    if st.session_state.get("usuario_nome"):
+        st.markdown(
+            f'<div class="usuario-sidebar">Usuário: {escape(str(st.session_state.usuario_nome))}</div>',
+            unsafe_allow_html=True,
+        )
+
+    if st.button("Sair", use_container_width=True):
+        st.session_state.usuario_autenticado = False
+        st.session_state.pop("usuario_nome", None)
+        st.rerun()
 
     rotulos = {
         "geral": "Painel geral",
@@ -975,18 +1029,11 @@ def pagina_geral() -> None:
         vazio: str,
     ) -> None:
         with st.container(border=True):
-            dados_grafico = filtrado.dropna(
-                subset=[coluna_dados, "data_hora"]
-            )
+            dados_grafico = filtrado.dropna(subset=[coluna_dados, "data_hora"])
             if dados_grafico.empty:
                 st.info(vazio)
                 return
-            fig = grafico_temporal(
-                dados_grafico,
-                coluna_dados,
-                titulo,
-                rotulo,
-            )
+            fig = grafico_temporal(dados_grafico, coluna_dados, titulo, rotulo)
             st.plotly_chart(fig, use_container_width=True, theme=None)
 
     col_esq, col_dir = st.columns(2)
@@ -1028,9 +1075,7 @@ def pagina_geral() -> None:
                 title="Distribuição do status atual",
                 color_discrete_sequence=PALETA,
             )
-            fig_status.update_traces(
-                marker=dict(line=dict(color="#ffffff", width=2))
-            )
+            fig_status.update_traces(marker=dict(line=dict(color="#ffffff", width=2)))
             st.plotly_chart(
                 estilizar(fig_status, linhas=False),
                 use_container_width=True,
@@ -1043,13 +1088,8 @@ def pagina_geral() -> None:
         "pressao", "producao_acumulada", "producao", "ciclos",
         "defeitos", "desgaste", "data_hora",
     ]
-    colunas_status = [
-        c for c in colunas_status
-        if c in ultimas.columns
-    ]
-    tabela_status = ultimas[colunas_status].sort_values(
-        "maquina"
-    ).rename(columns={
+    colunas_status = [c for c in colunas_status if c in ultimas.columns]
+    tabela_status = ultimas[colunas_status].sort_values("maquina").rename(columns={
         "maquina": "Máquina",
         "tipo": "Tipo",
         "status": "Status",
@@ -1063,19 +1103,12 @@ def pagina_geral() -> None:
         "desgaste": "Desgaste",
         "data_hora": "Data/hora da leitura",
     })
-    st.dataframe(
-        tabela_status,
-        use_container_width=True,
-        hide_index=True,
-    )
+    st.dataframe(tabela_status, use_container_width=True, hide_index=True)
 
     col_esq, col_dir = st.columns(2)
     for coluna, (campo, titulo) in zip(
         (col_esq, col_dir),
-        (
-            ("defeitos", "Defeitos na última leitura"),
-            ("desgaste", "Desgaste na última leitura"),
-        ),
+        (("defeitos", "Defeitos na última leitura"), ("desgaste", "Desgaste na última leitura")),
     ):
         dados_barra = ultimas.dropna(subset=[campo])
         if dados_barra.empty:
@@ -1089,67 +1122,39 @@ def pagina_geral() -> None:
                 labels={"maquina": "Máquina", campo: campo.capitalize()},
             )
             fig.update_traces(marker_color=PALETA[0])
-            st.plotly_chart(
-                estilizar(fig, 300, linhas=False),
-                use_container_width=True,
-                theme=None,
-            )
+            st.plotly_chart(estilizar(fig, 300, linhas=False), use_container_width=True, theme=None)
 
     with st.expander("Consultar histórico detalhado"):
-        historico = filtrado.sort_values(
-            "data_hora", ascending=False
-        ).copy()
-        historico["data_hora"] = historico["data_hora"].dt.strftime(
-            "%d/%m/%Y %H:%M:%S UTC"
-        )
+        historico = filtrado.sort_values("data_hora", ascending=False).copy()
+        historico["data_hora"] = historico["data_hora"].dt.strftime("%d/%m/%Y %H:%M:%S UTC")
         colunas_historico = [
             "id", "id_api", "data_hora", "maquina", "tipo",
             "temperatura", "vibracao", "pressao",
             "producao_acumulada", "producao",
             "ciclos", "defeitos", "desgaste", "status",
         ]
-        colunas_historico = [
-            c for c in colunas_historico
-            if c in historico.columns
-        ]
-        st.dataframe(
-            historico[colunas_historico],
-            use_container_width=True,
-            hide_index=True,
-        )
+        colunas_historico = [c for c in colunas_historico if c in historico.columns]
+        st.dataframe(historico[colunas_historico], use_container_width=True, hide_index=True)
         st.download_button(
             "Exportar histórico em CSV",
-            data=historico[colunas_historico].to_csv(
-                index=False
-            ).encode("utf-8-sig"),
+            data=historico[colunas_historico].to_csv(index=False).encode("utf-8-sig"),
             file_name="historico_monitoramento.csv",
             mime="text/csv",
         )
 
 
-def gerar_previsao_emergencial(
-    dados: pd.DataFrame,
-    duracao_horas: float,
-) -> pd.DataFrame:
-    """Projeta a produção com os percentis das taxas em operação normal."""
+def gerar_previsao_emergencial(dados: pd.DataFrame, duracao_horas: float) -> pd.DataFrame:
     if dados.empty:
         return pd.DataFrame()
 
     resultados = []
-
     for maquina in sorted(dados["maquina"].dropna().unique()):
-        historico = (
-            dados[dados["maquina"] == maquina]
-            .dropna(subset=["data_hora"])
-            .sort_values("data_hora")
-            .copy()
-        )
+        historico = dados[dados["maquina"] == maquina].dropna(subset=["data_hora"]).sort_values("data_hora").copy()
         if historico.empty:
             continue
 
         ultima = historico.iloc[-1]
         status_atual = str(ultima.get("status", "Não informado")).upper()
-
         regras_maquina = [
             (parametro, faixa)
             for (nome_maquina, parametro), faixa in FAIXAS_NORMAIS.items()
@@ -1159,45 +1164,24 @@ def gerar_previsao_emergencial(
         dentro_limites = pd.Series(True, index=historico.index)
         limites_texto = []
         parametros_sem_dados = []
-
         if not regras_maquina:
             dentro_limites[:] = False
 
         for parametro, faixa in regras_maquina:
             aliases = ALIASES.get(parametro, (parametro,))
-            coluna = next(
-                (
-                    nome for nome in aliases
-                    if nome in historico.columns
-                    and pd.to_numeric(
-                        historico[nome], errors="coerce"
-                    ).notna().any()
-                ),
-                None,
-            )
-
+            coluna = next((nome for nome in aliases if nome in historico.columns and pd.to_numeric(historico[nome], errors="coerce").notna().any()), None)
             minimo = faixa.get("min")
             maximo = faixa.get("max")
-
             partes_limite = []
             if minimo is not None:
                 operador = ">=" if faixa.get("min_inclusivo", True) else ">"
                 partes_limite.append(f"{operador} {formatar_numero(minimo, 2)}")
             if maximo is not None:
-                operador = "<=" if faixa.get("max_inclusivo", True) else "<"
-                partes_limite.append(f"{operador} {formatar_numero(maximo, 2)}")
+                operador = "<= " if faixa.get("max_inclusivo", True) else "<"
+                partes_limite.append(f"{operador}{formatar_numero(maximo, 2)}")
 
-            unidade = next(
-                (
-                    regra.unidade for regra in REGRAS
-                    if regra.maquina == maquina
-                    and regra.parametro == parametro
-                ),
-                "",
-            )
-            limites_texto.append(
-                f"{parametro}: {' e '.join(partes_limite)} {unidade}".strip()
-            )
+            unidade = next((regra.unidade for regra in REGRAS if regra.maquina == maquina and regra.parametro == parametro), "")
+            limites_texto.append(f"{parametro}: {' e '.join(partes_limite)} {unidade}".strip())
 
             if coluna is None:
                 dentro_limites[:] = False
@@ -1206,120 +1190,54 @@ def gerar_previsao_emergencial(
 
             valores = pd.to_numeric(historico[coluna], errors="coerce")
             valido = valores.notna()
-
             if minimo is not None:
-                if faixa.get("min_inclusivo", True):
-                    valido &= valores >= minimo
-                else:
-                    valido &= valores > minimo
-
+                valido &= valores >= minimo if faixa.get("min_inclusivo", True) else valores > minimo
             if maximo is not None:
-                if faixa.get("max_inclusivo", True):
-                    valido &= valores <= maximo
-                else:
-                    valido &= valores < maximo
-
+                valido &= valores <= maximo if faixa.get("max_inclusivo", True) else valores < maximo
             dentro_limites &= valido
 
-        # As leituras podem chegar em intervalos diferentes de 5 segundos.
-        intervalo_horas = (
-            historico["data_hora"].diff().dt.total_seconds() / 3600
-        )
-        producao_intervalo = pd.to_numeric(
-            historico.get(
-                "producao",
-                pd.Series(index=historico.index, dtype="float64"),
-            ),
-            errors="coerce",
-        )
+        intervalo_horas = historico["data_hora"].diff().dt.total_seconds() / 3600
+        producao_intervalo = pd.to_numeric(historico.get("producao", pd.Series(index=historico.index, dtype="float64")), errors="coerce")
         taxa_hora = producao_intervalo / intervalo_horas
-
-        status_historico = (
-            historico["status"].astype(str).str.upper()
-            if "status" in historico.columns
-            else pd.Series("", index=historico.index)
-        )
-
-        intervalos_validos = (
-            dentro_limites
-            & status_historico.eq("OPERANDO")
-            & intervalo_horas.gt(0)
-            & taxa_hora.notna()
-            & taxa_hora.ge(0)
-        )
-
+        status_historico = historico["status"].astype(str).str.upper() if "status" in historico.columns else pd.Series("", index=historico.index)
+        intervalos_validos = dentro_limites & status_historico.eq("OPERANDO") & intervalo_horas.gt(0) & taxa_hora.notna() & taxa_hora.ge(0)
         taxas = taxa_hora[intervalos_validos]
-        p25 = taxas.quantile(0.25) if not taxas.empty else float("nan")
-        p90 = taxas.quantile(0.90) if not taxas.empty else float("nan")
-        maximo_observado = taxas.max() if not taxas.empty else float("nan")
 
         resultados.append({
             "Máquina": maquina,
             "Status atual": status_atual,
-            "Limites operacionais considerados": (
-                "; ".join(limites_texto)
-                if limites_texto else "Sem limites cadastrados"
-            ),
+            "Limites operacionais considerados": "; ".join(limites_texto) if limites_texto else "Sem limites cadastrados",
             "Intervalos válidos": int(len(taxas)),
-            "Taxa conservadora (peças/h)": p25,
-            "Taxa alta (peças/h)": p90,
-            "Maior taxa observada (peças/h)": maximo_observado,
-            "Produção estimada conservadora": (
-                p25 * duracao_horas if pd.notna(p25) else float("nan")
-            ),
-            "Produção estimada alta": (
-                p90 * duracao_horas if pd.notna(p90) else float("nan")
-            ),
+            "Taxa conservadora (peças/h)": taxas.quantile(0.25) if not taxas.empty else float("nan"),
+            "Taxa alta (peças/h)": taxas.quantile(0.90) if not taxas.empty else float("nan"),
+            "Maior taxa observada (peças/h)": taxas.max() if not taxas.empty else float("nan"),
+            "Produção estimada conservadora": (taxas.quantile(0.25) * duracao_horas if not taxas.empty else float("nan")),
+            "Produção estimada alta": (taxas.quantile(0.90) * duracao_horas if not taxas.empty else float("nan")),
             "Parâmetros sem dados": ", ".join(parametros_sem_dados) or "—",
         })
 
     resultado = pd.DataFrame(resultados)
-
     if not resultado.empty:
-        resultado = resultado.sort_values(
-            "Produção estimada alta",
-            ascending=False,
-            na_position="last",
-        ).reset_index(drop=True)
+        resultado = resultado.sort_values("Produção estimada alta", ascending=False, na_position="last").reset_index(drop=True)
         resultado.insert(0, "Prioridade", range(1, len(resultado) + 1))
-
     return resultado
 
 
 def pagina_analise_medias() -> None:
-    cabecalho(
-        "Análise de médias",
-        "Médias históricas das grandezas em relação às faixas normais de operação.",
-        "Análise histórica",
-        "ok",
-    )
+    cabecalho("Análise de médias", "Médias históricas das grandezas em relação às faixas normais de operação.", "Análise histórica", "ok")
 
     dados_base = df.copy()
-    dados_base["_data_analise"] = pd.to_datetime(
-        dados_base["data_hora"],
-        errors="coerce",
-        utc=True,
-    )
+    dados_base["_data_analise"] = pd.to_datetime(dados_base["data_hora"], errors="coerce", utc=True)
     datas_validas = dados_base["_data_analise"].dropna()
-
     if datas_validas.empty:
         st.warning("Não existem datas válidas no histórico.")
         return
 
     col_inicio, col_fim = st.columns(2)
     with col_inicio:
-        data_inicio = st.date_input(
-            "Data inicial",
-            value=datas_validas.min().date(),
-            key="analise_data_inicio",
-        )
+        data_inicio = st.date_input("Data inicial", value=datas_validas.min().date(), key="analise_data_inicio")
     with col_fim:
-        data_fim = st.date_input(
-            "Data final",
-            value=datas_validas.max().date(),
-            key="analise_data_fim",
-        )
-
+        data_fim = st.date_input("Data final", value=datas_validas.max().date(), key="analise_data_fim")
     if data_inicio > data_fim:
         st.warning("A data inicial não pode ser posterior à data final.")
         return
@@ -1329,7 +1247,6 @@ def pagina_analise_medias() -> None:
         & (dados_base["_data_analise"].dt.date >= data_inicio)
         & (dados_base["_data_analise"].dt.date <= data_fim)
     ].copy()
-
     if dados.empty:
         st.info("Não existem leituras para os filtros selecionados.")
         return
@@ -1338,113 +1255,51 @@ def pagina_analise_medias() -> None:
     st.subheader("Projeção de produção emergencial")
     st.caption("Usa as taxas em operação normal de todas as máquinas no período.")
 
-    duracao_horas = st.number_input(
-        "Duração da projeção (h)",
-        min_value=0.25,
-        max_value=168.0,
-        value=2.0,
-        step=0.25,
-        key="duracao_previsao_emergencial",
-    )
-
+    duracao_horas = st.number_input("Duração da projeção (h)", min_value=0.25, max_value=168.0, value=2.0, step=0.25, key="duracao_previsao_emergencial")
     col_gerar, col_limpar, _ = st.columns([2, 2, 3])
     with col_gerar:
-        gerar_previsao = st.button(
-            "Gerar projeção",
-            type="primary",
-            use_container_width=True,
-            key="btn_gerar_previsao_emergencial",
-        )
+        gerar_previsao = st.button("Gerar projeção", type="primary", use_container_width=True, key="btn_gerar_previsao_emergencial")
     with col_limpar:
-        limpar_previsao = st.button(
-            "Limpar projeção",
-            use_container_width=True,
-            key="btn_limpar_previsao_emergencial",
-        )
+        limpar_previsao = st.button("Limpar projeção", use_container_width=True, key="btn_limpar_previsao_emergencial")
 
     if limpar_previsao:
         st.session_state.pop("previsao_emergencial", None)
         st.session_state.pop("duracao_previsao_gerada", None)
 
     if gerar_previsao:
-        # Usa todas as máquinas do período, sem aplicar o multiselect da barra lateral.
-        previsao = gerar_previsao_emergencial(
-            dados_base[
-                (dados_base["_data_analise"].dt.date >= data_inicio)
-                & (dados_base["_data_analise"].dt.date <= data_fim)
-            ].copy(),
-            float(duracao_horas),
-        )
+        previsao = gerar_previsao_emergencial(dados_base[
+            (dados_base["_data_analise"].dt.date >= data_inicio)
+            & (dados_base["_data_analise"].dt.date <= data_fim)
+        ].copy(), float(duracao_horas))
         st.session_state["previsao_emergencial"] = previsao
         st.session_state["duracao_previsao_gerada"] = float(duracao_horas)
 
     if "previsao_emergencial" in st.session_state:
         previsao = st.session_state["previsao_emergencial"]
-        duracao_gerada = st.session_state.get(
-            "duracao_previsao_gerada", duracao_horas
-        )
-
+        duracao_gerada = st.session_state.get("duracao_previsao_gerada", duracao_horas)
         if previsao.empty:
             st.warning("Não foi possível gerar uma previsão com os dados disponíveis.")
         else:
-            total_conservador = previsao[
-                "Produção estimada conservadora"
-            ].sum(min_count=1)
-            total_alto = previsao[
-                "Produção estimada alta"
-            ].sum(min_count=1)
-            maquinas_com_estimativa = previsao[
-                "Taxa alta (peças/h)"
-            ].notna().sum()
+            total_conservador = previsao["Produção estimada conservadora"].sum(min_count=1)
+            total_alto = previsao["Produção estimada alta"].sum(min_count=1)
+            maquinas_com_estimativa = previsao["Taxa alta (peças/h)"].notna().sum()
             maquinas_sem_estimativa = len(previsao) - maquinas_com_estimativa
 
             c1, c2, c3 = st.columns(3)
-            c1.markdown(
-                kpi(
-                    "Cenário conservador",
-                    formatar_numero(total_conservador, 0),
-                    f"peças em {duracao_gerada:g} h (P25)",
-                    "ok",
-                ),
-                unsafe_allow_html=True,
-            )
-            c2.markdown(
-                kpi(
-                    "Cenário de alto desempenho",
-                    formatar_numero(total_alto, 0),
-                    f"peças em {duracao_gerada:g} h (P90)",
-                    "warn",
-                ),
-                unsafe_allow_html=True,
-            )
-            c3.markdown(
-                kpi(
-                    "Máquinas sem estimativa",
-                    formatar_numero(maquinas_sem_estimativa, 0),
-                    f"de {len(previsao)} máquinas analisadas",
-                    "warn" if maquinas_sem_estimativa else "ok",
-                ),
-                unsafe_allow_html=True,
-            )
+            c1.markdown(kpi("Cenário conservador", formatar_numero(total_conservador, 0), f"peças em {duracao_gerada:g} h (P25)", "ok"), unsafe_allow_html=True)
+            c2.markdown(kpi("Cenário de alto desempenho", formatar_numero(total_alto, 0), f"peças em {duracao_gerada:g} h (P90)", "warn"), unsafe_allow_html=True)
+            c3.markdown(kpi("Máquinas sem estimativa", formatar_numero(maquinas_sem_estimativa, 0), f"de {len(previsao)} máquinas analisadas", "warn" if maquinas_sem_estimativa else "ok"), unsafe_allow_html=True)
 
             tabela_previsao = previsao.copy()
-            colunas_numericas = [
-                "Taxa conservadora (peças/h)",
-                "Taxa alta (peças/h)",
-                "Maior taxa observada (peças/h)",
-                "Produção estimada conservadora",
+            for coluna in (
+                "Taxa conservadora (peças/h)", "Taxa alta (peças/h)",
+                "Maior taxa observada (peças/h)", "Produção estimada conservadora",
                 "Produção estimada alta",
-            ]
-            for coluna in colunas_numericas:
+            ):
                 tabela_previsao[coluna] = tabela_previsao[coluna].round(2)
 
             st.markdown("**Previsão por máquina**")
-            st.dataframe(
-                tabela_previsao,
-                use_container_width=True,
-                hide_index=True,
-            )
-
+            st.dataframe(tabela_previsao, use_container_width=True, hide_index=True)
             st.download_button(
                 "Exportar previsão emergencial (CSV)",
                 data=tabela_previsao.to_csv(index=False).encode("utf-8-sig"),
@@ -1453,29 +1308,12 @@ def pagina_analise_medias() -> None:
                 key="download_previsao_emergencial",
             )
 
-            sem_taxa = tabela_previsao[
-                tabela_previsao["Taxa alta (peças/h)"].isna()
-            ]
+            sem_taxa = tabela_previsao[tabela_previsao["Taxa alta (peças/h)"].isna()]
             if not sem_taxa.empty:
                 with st.expander("Máquinas sem dados suficientes para estimar"):
-                    st.dataframe(
-                        sem_taxa[
-                            [
-                                "Máquina",
-                                "Status atual",
-                                "Intervalos válidos",
-                                "Parâmetros sem dados",
-                                "Limites operacionais considerados",
-                            ]
-                        ],
-                        use_container_width=True,
-                        hide_index=True,
-                    )
+                    st.dataframe(sem_taxa[["Máquina", "Status atual", "Intervalos válidos", "Parâmetros sem dados", "Limites operacionais considerados"]], use_container_width=True, hide_index=True)
 
-            st.caption(
-                "P25 e P90 são os percentis 25 e 90 das taxas em operação normal. "
-                "A estimativa depende das condições observadas no histórico."
-            )
+            st.caption("P25 e P90 são os percentis 25 e 90 das taxas em operação normal. A estimativa depende das condições observadas no histórico.")
 
     st.divider()
 
@@ -1488,52 +1326,27 @@ def pagina_analise_medias() -> None:
     for (maquina, parametro), faixa in FAIXAS_NORMAIS.items():
         if maquina not in maquinas_selecionadas:
             continue
-
         dados_maquina = dados[dados["maquina"] == maquina]
         if dados_maquina.empty:
             continue
 
         aliases = ALIASES.get(parametro, (parametro,))
-        coluna = next(
-            (
-                c for c in aliases
-                if c in dados.columns
-                and pd.to_numeric(
-                    dados_maquina[c],
-                    errors="coerce",
-                ).notna().any()
-            ),
-            None,
-        )
+        coluna = next((c for c in aliases if c in dados.columns and pd.to_numeric(dados_maquina[c], errors="coerce").notna().any()), None)
         if coluna is None:
             continue
 
-        leituras = pd.to_numeric(
-            dados_maquina[coluna],
-            errors="coerce",
-        ).dropna()
+        leituras = pd.to_numeric(dados_maquina[coluna], errors="coerce").dropna()
         if leituras.empty:
             continue
 
-        abaixo = pd.Series(False, index=leituras.index)
-        acima = pd.Series(False, index=leituras.index)
-
         minimo = faixa["min"]
         maximo = faixa["max"]
-
+        abaixo = pd.Series(False, index=leituras.index)
+        acima = pd.Series(False, index=leituras.index)
         if minimo is not None:
-            abaixo = (
-                leituras.lt(minimo)
-                if faixa["min_inclusivo"]
-                else leituras.le(minimo)
-            )
-
+            abaixo = leituras.lt(minimo) if faixa["min_inclusivo"] else leituras.le(minimo)
         if maximo is not None:
-            acima = (
-                leituras.gt(maximo)
-                if faixa["max_inclusivo"]
-                else leituras.ge(maximo)
-            )
+            acima = leituras.gt(maximo) if faixa["max_inclusivo"] else leituras.ge(maximo)
 
         dentro = ~(abaixo | acima)
         cenarios = {
@@ -1542,67 +1355,31 @@ def pagina_analise_medias() -> None:
             "Dentro dos limites": leituras[dentro],
         }
 
-        producao_intervalo = pd.to_numeric(
-            dados_maquina["producao"],
-            errors="coerce",
-        )
-
-        unidade = next(
-            (
-                regra.unidade
-                for regra in REGRAS
-                if regra.maquina == maquina
-                and regra.parametro == parametro
-            ),
-            "",
-        )
+        producao_intervalo = pd.to_numeric(dados_maquina["producao"], errors="coerce")
+        unidade = next((regra.unidade for regra in REGRAS if regra.maquina == maquina and regra.parametro == parametro), "")
 
         for nome, valores in cenarios.items():
             if valores.empty:
                 continue
-
-            producao_cenario = producao_intervalo.reindex(
-                valores.index
-            ).dropna()
-
+            producao_cenario = producao_intervalo.reindex(valores.index).dropna()
             resultados[nome].append({
                 "Máquina": maquina,
                 "Grandeza": parametro.capitalize(),
                 "Unidade": unidade,
                 "Quantidade de leituras": len(valores),
                 "Média da grandeza": valores.mean(),
-                "Média produzida no intervalo": (
-                    producao_cenario.mean()
-                    if not producao_cenario.empty
-                    else None
-                ),
+                "Média produzida no intervalo": producao_cenario.mean() if not producao_cenario.empty else None,
             })
 
-    for nome in (
-        "Abaixo do limite",
-        "Acima do limite",
-        "Dentro dos limites",
-    ):
+    for nome in ("Abaixo do limite", "Acima do limite", "Dentro dos limites"):
         secao(nome)
         tabela = pd.DataFrame(resultados[nome])
-
         if tabela.empty:
             st.info("Nenhuma leitura encontrada neste cenário.")
             continue
-
-        tabela["Média da grandeza"] = tabela[
-            "Média da grandeza"
-        ].round(2)
-        tabela["Média produzida no intervalo"] = tabela[
-            "Média produzida no intervalo"
-        ].round(2)
-
-        st.dataframe(
-            tabela,
-            use_container_width=True,
-            hide_index=True,
-        )
-
+        tabela["Média da grandeza"] = tabela["Média da grandeza"].round(2)
+        tabela["Média produzida no intervalo"] = tabela["Média produzida no intervalo"].round(2)
+        st.dataframe(tabela, use_container_width=True, hide_index=True)
         st.download_button(
             f"Exportar {nome.lower()}",
             data=tabela.to_csv(index=False).encode("utf-8-sig"),
